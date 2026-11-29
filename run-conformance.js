@@ -30,7 +30,8 @@ const GRADED_TERMINAL_STATUSES = ['completed', 'failed'];
  * These say something about our service, never about the partner's endpoint, so they exit 2 with
  * the network errors rather than 1 with a broken endpoint. A run stamped `interrupted` was cut by
  * a server restart and holds no summary; treating its absent counters as zero is how a killed run
- * reads as a pass.
+ * reads as a pass. The one `interrupted` run with a summary is one ChargerDojo's run limit stopped:
+ * it is read like a `failed` run that stopped early (`stoppedShortWithCounts`).
  */
 const UNGRADED_TERMINAL_STATUSES = ['cancelled', 'interrupted'];
 
@@ -69,11 +70,13 @@ const WAIT_TIMEOUT_MARGIN_SECONDS = 20;
 const MIN_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Where the app shows one run, so a failing build links straight to the evidence. */
-const RUNS_PAGE_PATH = '/ocpi-testing-tool/runs';
+const RUNS_PAGE_PATH = '/app/testing/runs';
 /** The query key that page reads the run id back from. */
 const RUN_QUERY_PARAM = 'run';
 /** Where the conformance runs live on the public API. */
 const RUNS_API_PATH = '/api/v1/testing/runs';
+const PRODUCTION_READ_ONLY_REASON =
+  'Not run: this endpoint is marked production, so ChargerDojo sends it no writes.';
 
 function isTerminal(status) {
   return TERMINAL_STATUSES.includes(status);
@@ -289,14 +292,39 @@ function gradedCheckCount(summary) {
  * - withheld modules and unobservable checks are `partial-coverage`: a pass, whose scope the log
  *   has to disclose or it claims more than it examined.
  */
+/** A run our run limit stopped after grading some checks: `interrupted`, with the counts it reached. */
+function stoppedShortWithCounts(run) {
+  return run.status === 'interrupted' && run.summary !== null && typeof run.summary === 'object';
+}
+
 function verdictOf(ctx, run, reportUrl) {
   const status = run.status;
-  if (!isGraded(status)) {
+  if (!isGraded(status) && !stoppedShortWithCounts(run)) {
     ctx.fail(`The run ended as "${status}" and was never graded. Run it again.`);
     return EXIT_NO_ANSWER;
   }
 
-  const stoppedEarly = status === 'failed';
+  if (run.summary?.gireve) {
+    const { workbook, counts } = run.summary.gireve;
+    const role = workbook.role === 'EMSP' ? 'eMSP' : workbook.role;
+    ctx.log(
+      `Gireve workbook rehearsal, ${role} revision ${workbook.revision}. This is not Gireve certification.`
+    );
+    ctx.log(
+      Object.entries(counts)
+        .map(([outcome, count]) => `${count} ${outcome}`)
+        .join(' · ')
+    );
+    ctx.log(`Source: ${workbook.url}`);
+  }
+  if (run.summary?.readOnly) {
+    ctx.log(`Read-only run. ${PRODUCTION_READ_ONLY_REASON}`);
+  }
+  const notApplicable = summaryCount(run.summary, 'notApplicable') ?? 0;
+  if (notApplicable > 0)
+    ctx.log(`Not applicable: ${notApplicable} checks outside this peer's responsibilities.`);
+
+  const stoppedEarly = status === 'failed' || stoppedShortWithCounts(run);
   if (stoppedEarly) {
     const reason =
       typeof run.error === 'string' && run.error !== '' ? run.error : 'no reason given';
@@ -336,11 +364,11 @@ function verdictOf(ctx, run, reportUrl) {
   const scope = untestedScope(run);
   if (scope !== '') {
     ctx.log(
-      `OCPI conformance: everything tested meets the rules OCPI requires (${passed} checks passed). Not tested: ${scope}. Report: ${reportUrl}`
+      `OCPI conformance: every check that ran passed (${passed} checks). Not tested: ${scope}. Report: ${reportUrl}`
     );
     return 0;
   }
-  ctx.log(`OCPI conformance: compliant. ${passed} checks passed. Report: ${reportUrl}`);
+  ctx.log(`OCPI conformance: all ${passed} checks passed. Report: ${reportUrl}`);
   return 0;
 }
 
@@ -348,17 +376,31 @@ function verdictOf(ctx, run, reportUrl) {
  * What a passing run did not examine, in the words the report uses.
  *
  * Two routes to the same fact: a module the plan did not cover never ran, and an unobservable
- * check decided nothing because the peer's response carried nothing to grade or the module was
- * never advertised. Neither is the partner's fault and neither is a pass, so both are disclosed.
+ * check decided nothing because the peer's response carried nothing to grade or a prerequisite
+ * was missing. Neither is the partner's fault and neither is a pass, so both are disclosed. A rule
+ * outside the partner's advertised interfaces is not applicable, counted on its own line.
  */
 function untestedScope(run) {
   const parts = [];
   const withheld = Array.isArray(run.withheldModules) ? run.withheldModules : [];
   if (withheld.length > 0) parts.push(withheld.join(', '));
   const unobservable = summaryCount(run.summary, 'unobservable') ?? 0;
-  if (unobservable > 0) {
-    parts.push(`${unobservable} ${unobservable === 1 ? 'check' : 'checks'} nothing could grade`);
-  }
+  const checks = Array.isArray(run.suites)
+    ? run.suites.flatMap((suite) => (Array.isArray(suite.checks) ? suite.checks : []))
+    : [];
+  const policyWithheld = run.summary?.readOnly
+    ? checks.filter(
+        (check) =>
+          check.unobservable === true && check.exchange?.error === PRODUCTION_READ_ONLY_REASON
+      ).length
+    : 0;
+  if (policyWithheld > 0)
+    parts.push(
+      `${policyWithheld} ${policyWithheld === 1 ? 'check' : 'checks'} withheld on a production endpoint`
+    );
+  const ungraded = Math.max(0, unobservable - policyWithheld);
+  if (ungraded > 0)
+    parts.push(`${ungraded} ${ungraded === 1 ? 'check' : 'checks'} nothing could grade`);
   return parts.join('; ');
 }
 
@@ -514,6 +556,7 @@ function defaultContext() {
 }
 
 module.exports = {
+  PRODUCTION_READ_ONLY_REASON,
   GRADED_TERMINAL_STATUSES,
   UNGRADED_TERMINAL_STATUSES,
   IN_FLIGHT_STATUSES,

@@ -4,7 +4,7 @@
 
 Report it privately through this repository's **Security** tab, under **Report a vulnerability**.
 Do not open a public issue. If you cannot use GitHub, write to
-[sales@chargerdojo.com](mailto:sales@chargerdojo.com) with "Security" in the subject.
+[support@chargerdojo.com](mailto:support@chargerdojo.com) with "Security" in the subject.
 
 Say which release you ran, what you saw, and how to reproduce it.
 

@@ -1,7 +1,7 @@
 <h1 align="center">ChargerDojo OCPI conformance</h1>
 
 <p align="center">
-  Test your OCPI endpoint on every pull request. Fail the build on a failed required check.
+  Run an OCPI conformance suite from GitHub Actions and fail the build when your partner breaks a rule.
 </p>
 
 <p align="center">
@@ -13,12 +13,10 @@
 
 ---
 
-This Action runs a [ChargerDojo](https://chargerdojo.com) conformance suite against your own OCPI
-endpoint before your roaming partner does. ChargerDojo acts as your roaming partner.
-The Action waits for the verdict and turns it into an exit code.
-
-Use it to keep your CPO, eMSP, payment terminal system or roaming hub endpoint passing as you
-release changes.
+This Action runs a [ChargerDojo](https://chargerdojo.com) conformance suite against an OCPI
+endpoint you have registered, waits for the verdict, and turns it into an exit code. It is built
+for CPOs, eMSPs and roaming hubs that want to catch a broken OCPI rule in the pull request that
+introduced it, before a roaming partner finds it in production.
 
 The suites run on ChargerDojo's servers. The Action starts a run, polls it to the end, prints the
 result with a link to the full per-check report, and publishes the counts as step outputs. It has
@@ -30,18 +28,14 @@ You need three things:
 
 1. **A ChargerDojo plan with API keys.** Keys come with the Integrate plan and every plan above it.
    The free sandbox cannot create them. See [Plans and pricing](https://docs.chargerdojo.com/guide/plans).
-2. **An API key in a repository or organisation secret.** Create one under **Settings**, then
-   **Credentials**, and save it as `CHARGERDOJO_API_KEY`. See
+2. **An API key in a repository or organisation secret.** Create one on the **Credentials** tab of
+   [Settings](https://chargerdojo.com/settings?tab=credentials), and save it as
+   `CHARGERDOJO_API_KEY`. See
    [Create an API key](https://docs.chargerdojo.com/guide/create-an-api-key).
-3. **Your own registered endpoint.** `GET https://chargerdojo.com/api/v1/connections` lists your
-   connections with their ids. See [Connect an endpoint](https://docs.chargerdojo.com/guide/connect-a-partner).
-   Store the id as a repository variable, `CHARGERDOJO_CONNECTION_ID`.
-
-The free browser Sandbox tests ChargerDojo's endpoints. You can try this Action against a sandbox
-connection too, but it still needs a paid API key and does not test your implementation.
-Conformance suites support OCPI 2.1.1, 2.2.1 and 2.3.0. Direct Payment and Bookings against your
-own endpoint need Automate or above on their supported versions. A private endpoint can use the
-[local connector](https://docs.chargerdojo.com/guide/connect-a-local-endpoint).
+3. **A registered connection.** This is the endpoint the suite tests: your partner's, your own, or
+   a sandbox endpoint: Sandbox CPO, Sandbox eMSP or Sandbox PTP. `GET https://chargerdojo.com/api/v1/connections` lists yours with their
+   ids. See [Connect a partner](https://docs.chargerdojo.com/guide/connect-a-partner). Store the id
+   as a repository variable, `CHARGERDOJO_CONNECTION_ID`.
 
 ## Usage
 
@@ -89,8 +83,7 @@ compatible release. To pin an exact version, use a release tag from the Releases
 
 ### Link the report when the build fails
 
-Outputs available for the run are written before the step exits, so a later step can read them
-on a failing run:
+Every output is written before the step exits, so a later step can read them on a failing run:
 
 ```yaml
 - id: ocpi
@@ -129,8 +122,8 @@ on a failing run:
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `0` | The run completed, graded at least one check and had no failed required checks. The log names withheld modules and checks that were not tested. | Read the coverage before using this as a release gate. |
-| `1` | At least one required check failed. | Open the report and fix your endpoint. |
+| `0` | Every check that ran passed. If a module was outside your plan or a check had nothing to grade, the log names it. | Nothing. |
+| `1` | At least one required check failed. | Open the report and fix the endpoint, or tell your partner. |
 | `2` | No answer: the API refused the call, the run ended without a verdict, the run graded no checks, or the timeout ran out. This says nothing about the endpoint under test. | Read the log line, then run it again. |
 
 Exit 1 and exit 2 are different problems, and the log says which one you have. Only a failed
@@ -147,8 +140,7 @@ recommendation, which breaks no rule, so warnings never fail the build.
 - A run that ended without being graded, a run that graded zero checks, and a run that stopped
   early with nothing failing yet all exit 2. Nothing failing is true of a run that asked nothing.
 - A pass discloses its scope. Modules your plan does not cover, and checks the response gave
-  nothing to grade, are listed in the log as not tested. Untested checks and modules are outside
-  the pass; a green job proves only what the run graded.
+  nothing to grade, are listed in the log as not tested.
 
 The same rules, as a shell script you can run anywhere, are in
 [Run a conformance suite](https://docs.chargerdojo.com/guide/run-a-suite#gate-your-build-on-it).
@@ -166,5 +158,4 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 ## Help
 
 The guide is at [docs.chargerdojo.com](https://docs.chargerdojo.com/guide/run-a-suite). For
-technical help, write to [support@chargerdojo.com](mailto:support@chargerdojo.com). For plans
-and billing, write to [sales@chargerdojo.com](mailto:sales@chargerdojo.com).
+anything else, write to [support@chargerdojo.com](mailto:support@chargerdojo.com).
