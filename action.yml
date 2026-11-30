@@ -17,11 +17,11 @@ inputs:
     required: false
     default: ''
   seed:
-    description: 'Reuse a seed to send the same requests again, down to the object ids. 1 to 128 characters.'
+    description: 'Reuse a seed to reproduce generated object IDs, on the same connection and modules while ChargerDojo runs the same build. 1 to 128 characters.'
     required: false
     default: ''
   base_url:
-    description: 'The ChargerDojo origin to call.'
+    description: 'The ChargerDojo origin to call: https with no path or query, or http on 127.0.0.1, localhost or [::1].'
     required: false
     default: 'https://chargerdojo.com'
   wait:
@@ -35,20 +35,21 @@ inputs:
 
 outputs:
   report_id:
-    description: 'The report this run produced.'
+    description: 'The report this run produced. Empty when the Action stopped before the API named a report (an invalid input, or a start call that failed).'
   status:
-    description: 'The last run status seen: completed, failed, cancelled or interrupted once the run ended, or the in-flight or unknown status the Action gave up on with exit 2. Empty when the Action stopped before it read a run status (an invalid input, or a start call that failed or named no report) or when a later poll failed.'
+    description: 'The last run status seen: completed, failed, cancelled or interrupted once the run ended, or the in-flight or unknown status the Action gave up on with exit 2 (an unknown one only when it is a lowercase identifier). Empty when the Action stopped before it read a run status (an invalid input, or a start call that failed or named no report) or when a later poll failed.'
   passed:
-    description: 'Checks that passed. Empty when the Action saw no graded result.'
+    description: 'Checks that passed, written once the run ended. Empty when the Action stopped before then, the run carried no counter, or a counter was not a whole number of checks. A run that graded no checks can report 0.'
   failed:
-    description: 'Checks that failed. Empty when the Action saw no graded result.'
+    description: 'Checks that failed, written once the run ended. Empty when the Action stopped before then, the run carried no counter, or a counter was not a whole number of checks. A run that graded no checks can report 0.'
   report_url:
-    description: 'Where to read the full per-check report.'
+    description: 'Where to read the full per-check report. Empty when the Action stopped before the API named a report (an invalid input, or a start call that failed).'
 
 # A JavaScript action rather than composite, so the key reaches the script as an environment variable
 # and never passes through a shell command line. node24 because hosted runners no longer ship Node 20.
-# Every output is written before the script exits, so a step with `continue-on-error: true` can still
-# read them on a failing run.
+# Each output is written as soon as the script knows it, so a step with `continue-on-error: true`
+# can still read the report link on a failing run once the API has named a report.
+# `github-entry.js` enables GitHub annotations and step outputs. The standalone entry writes plain log lines.
 runs:
   using: 'node24'
-  main: 'run-conformance.js'
+  main: 'github-entry.js'

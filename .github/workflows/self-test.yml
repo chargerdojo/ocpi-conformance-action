@@ -54,8 +54,8 @@ jobs:
           test "$STATUS" = "completed"
           test "$PASSED" = "5"
           test "$FAILED" = "0"
-          test "$REPORT_ID" = "smoke-report"
-          test "$REPORT_URL" = "http://127.0.0.1:8791/app/testing/runs?run=smoke-report"
+          test "$REPORT_ID" = "5e1f0c0a5e1f0c0a5e1f0c0a"
+          test "$REPORT_URL" = "http://127.0.0.1:8791/app/testing/runs?run=5e1f0c0a5e1f0c0a5e1f0c0a"
 
       # `continue-on-error` so the step's failure is the assertion rather than the end of the job.
       - name: A run with failed checks

@@ -25,7 +25,8 @@ const args = new Map(
 
 const port = Number(args.get('port') ?? 8791);
 const verdict = args.get('verdict') ?? 'pass';
-const REPORT_ID = 'smoke-report';
+// The server's report id shape, which the Action checks before it publishes one.
+const REPORT_ID = '5e1f0c0a5e1f0c0a5e1f0c0a';
 
 const summary =
   verdict === 'fail'
