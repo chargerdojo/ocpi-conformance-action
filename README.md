@@ -154,7 +154,7 @@ link the report on a failing run. The `if` skips the step when the Action stoppe
 | `seed` | No | a new one | Reuse a seed on the same connection and modules, while ChargerDojo runs the same build, to reproduce generated object IDs. Request ids, timing fields and values your endpoint chose can still differ; see [Repeat a run](https://docs.chargerdojo.com/guide/run-a-suite#repeat-a-run). 1 to 128 characters. |
 | `base_url` | No | `https://chargerdojo.com` | The ChargerDojo origin to call: https with no path or query, or http on `127.0.0.1`, `localhost` or `[::1]`. |
 | `wait` | No | `55` | Seconds each request holds the connection open waiting for the run. The API caps it at 55. |
-| `timeout_minutes` | No | `20` | How long to keep polling before giving up and exiting 2. Rate-limit waits count against it, and no single wait is longer than 120 seconds. |
+| `timeout_minutes` | No | `20` | How long to keep polling before giving up and exiting 2. Retry waits count against it, and no single retry wait is longer than 120 seconds. |
 
 ## Outputs
 
@@ -180,11 +180,13 @@ recommendation, which breaks no rule, so warnings never fail the build.
 
 ## How it decides
 
-- A `202` from the API means the run is still going. The Action keeps polling until the run
-  reaches a terminal status, up to `timeout_minutes`. A poll that starts just before the deadline
-  can finish up to about 7 seconds after it.
-- On a `429` it waits as long as `Retry-After` says, between 1 and 120 seconds (5 when the header
-  is missing), for up to 3 retries per request, and never past `timeout_minutes`.
+- A `202` start receipt names the original report. If the run has already finished, the Action
+  reads that report for the verdict. If the run is still going, the Action polls that report up to
+  `timeout_minutes`. A poll that starts just before the deadline can finish up to about 7 seconds
+  after it.
+- Each request gets up to three retries total across `429` and the temporary access error
+  `503 ORGANISATION_ACCESS_UNAVAILABLE`. The Action waits as long as `Retry-After` says, between
+  1 and 120 seconds (5 when the header is missing), within `timeout_minutes`.
 - A run that stopped early, including an `interrupted` run that ChargerDojo's run limit stopped
   after grading some checks, still fails the build on the checks it failed.
 - A run that ended without being graded, a run that graded zero checks, and a run that stopped

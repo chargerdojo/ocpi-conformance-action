@@ -82,13 +82,13 @@ const TIMEOUT_OUT_OF_RANGE =
 const DEFAULT_RETRY_AFTER_MS = 5_000;
 const MIN_RETRY_AFTER_MS = 1_000;
 const MAX_RETRY_AFTER_MS = 120_000;
-/** Retries per request, so a rate limit that never lifts ends in a refusal rather than a loop. */
-const MAX_RATE_LIMIT_RETRIES = 3;
+/** Total retries per request across transient responses. */
+const MAX_REQUEST_RETRIES = 3;
 /** Gap between polls, on top of the server-side long poll each one already holds open. */
 const POLL_GAP_MS = 2_000;
 /** Slack over the server-side `wait` before a request is considered hung rather than slow. */
 const WAIT_TIMEOUT_MARGIN_SECONDS = 20;
-/** Floor on a request ceiling, so a caller already past its deadline still gets one attempt. */
+/** Floor on the first attempt's timeout. Retries have only the time left before the deadline. */
 const MIN_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Where the app shows one run, so a failing build links straight to the evidence. */
@@ -304,50 +304,46 @@ function minutesLabel(count) {
 }
 
 /**
- * One HTTP call, retried only while the API is rate limiting us.
+ * Repeat the same request for rate limits and temporary access checks within one retry budget.
+ * A retry after a temporary access check can also wait for the original start to finish admitting.
  *
- * Every other status, 2xx included, comes straight back to the caller: this function decides
- * nothing about the run, only about whether we were allowed to ask. Both stopping conditions are
- * needed. The attempt cap ends a ceiling that never lifts, and the deadline stops a long
- * `Retry-After` sleeping past the timeout the caller was promised.
- */
-async function callWithRateLimitRetries(ctx, url, init, deadline) {
-  let attempt = 0;
-  for (;;) {
-    // Every request carries its own ceiling, so `timeout_minutes` is a promise rather than a hope.
-    // Without one a blackholed connection hangs until the consumer's job-level limit, and a poll
-    // begun just inside the deadline can return a full `wait` window after it.
-    //
-    // Never zero or negative: a caller past the deadline still gets one honest attempt with the
-    // minimum, and the loops above stop on the deadline themselves.
-    const budgetMs = Math.max(
-      Math.min(deadline - ctx.now(), (WAIT_TIMEOUT_MARGIN_SECONDS + MAX_WAIT_SECONDS) * 1000),
-      MIN_REQUEST_TIMEOUT_MS
-    );
-    const response = await ctx.fetch(url, { ...init, timeoutMs: budgetMs });
-    if (response.status !== 429) return response;
-    if (attempt >= MAX_RATE_LIMIT_RETRIES) return response;
-    const delayMs = retryAfterMs(response.headers.get('retry-after'));
-    if (ctx.now() + delayMs > deadline) return response;
-    attempt += 1;
-    ctx.log(
-      `Rate limited by the API. Waiting ${Math.round(delayMs / 1000)}s, then retry ${attempt} of ${MAX_RATE_LIMIT_RETRIES}.`
-    );
-    await ctx.sleep(delayMs);
-  }
-}
-
-/**
- * One call and its body, or the fixed name of why there was neither (`failure`).
- *
- * A refused connection, a DNS failure and a request the ceiling above aborted all arrive here as a
- * thrown error. None of them says anything about the partner's endpoint, so each becomes the
- * no-answer exit with a plain sentence rather than a stack trace on a build log.
+ * Return a fixed reason for transport errors so callers can report no answer without logging a
+ * raw error.
  */
 async function callForText(ctx, url, init, deadline) {
   try {
-    const response = await callWithRateLimitRetries(ctx, url, init, deadline);
-    return { response, text: await response.text() };
+    const maxRequestTimeoutMs = (WAIT_TIMEOUT_MARGIN_SECONDS + MAX_WAIT_SECONDS) * 1000;
+    let timeoutMs = Math.max(
+      Math.min(deadline - ctx.now(), maxRequestTimeoutMs),
+      MIN_REQUEST_TIMEOUT_MS
+    );
+    let retryingAccess = false;
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await ctx.fetch(url, { ...init, timeoutMs });
+      const text = await response.text();
+      const rateLimited = response.status === 429;
+      const { code } = response.status === 503 ? refusalFields(text) : {};
+      const accessUnavailable = code === 'ORGANISATION_ACCESS_UNAVAILABLE';
+      const startPending = retryingAccess && init.method === 'POST' && code === 'START_PENDING';
+      if ((!rateLimited && !accessUnavailable && !startPending) || attempt >= MAX_REQUEST_RETRIES) {
+        return { response, text };
+      }
+      const delayMs = retryAfterMs(response.headers.get('retry-after'));
+      if (ctx.now() + delayMs >= deadline) return { response, text };
+      if (rateLimited) {
+        ctx.log(
+          `Rate limited by the API. Waiting ${Math.round(delayMs / 1000)}s, then retry ${attempt + 1} of ${MAX_REQUEST_RETRIES}.`
+        );
+      } else if (startPending) {
+        ctx.log('The API is still starting the run. Retrying.');
+      } else {
+        ctx.log('The API could not verify organisation access. Retrying.');
+        retryingAccess = true;
+      }
+      await ctx.sleep(delayMs);
+      timeoutMs = Math.min(deadline - ctx.now(), maxRequestTimeoutMs);
+      if (timeoutMs <= 0) return { response, text };
+    }
   } catch (error) {
     return { failure: transportFailure(error) };
   }
@@ -692,7 +688,11 @@ async function runConformance(ctx) {
   const start = await callForText(
     ctx,
     `${inputs.baseUrl}${RUNS_API_PATH}?wait=${inputs.wait}`,
-    { method: 'POST', headers, body: JSON.stringify(body) },
+    {
+      method: 'POST',
+      headers: { ...headers, 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify(body),
+    },
     deadline
   );
   if (start.failure) {
@@ -727,14 +727,15 @@ async function runConformance(ctx) {
   ctx.log(`Run started. Report: ${reportUrl}`);
 
   const pollUrl = `${inputs.baseUrl}${RUNS_API_PATH}/${encodeURIComponent(reportId)}?wait=${inputs.wait}`;
-  while (!isTerminal(run.status)) {
+  let terminalReceipt = start.response.status === 202 && isTerminal(run.status);
+  while (terminalReceipt || !isTerminal(run.status)) {
     // A status in neither list means the product added one and this copy of the action predates
     // it. Refusing beats polling something that may already be settled: a consumer pinned to an
     // old release sees a sentence saying the status is unknown and asking for an update, not a
     // build that hangs until its timeout. The status is published and named only when it has the
     // shape of a status (a short lowercase identifier), which keeps the `status` output's promise
     // without letting a value from outside carry free text into the log.
-    if (!IN_FLIGHT_STATUSES.includes(run.status)) {
+    if (!terminalReceipt && !IN_FLIGHT_STATUSES.includes(run.status)) {
       if (typeof run.status === 'string' && UNKNOWN_STATUS_SHAPE.test(run.status)) {
         ctx.setOutput('status', run.status);
         ctx.fail(
@@ -750,11 +751,14 @@ async function runConformance(ctx) {
     if (ctx.now() >= deadline) {
       ctx.setOutput('status', run.status);
       ctx.fail(
-        `The run was still "${run.status}" after ${minutesLabel(inputs.timeoutMinutes)}. Treat this as no answer, not as a failure.`
+        terminalReceipt
+          ? 'The timeout expired before the Action could read the run report. Treat this as no answer.'
+          : `The run was still "${run.status}" after ${minutesLabel(inputs.timeoutMinutes)}. Treat this as no answer, not as a failure.`
       );
       return EXIT_NO_ANSWER;
     }
-    await ctx.sleep(POLL_GAP_MS);
+    if (!terminalReceipt) await ctx.sleep(POLL_GAP_MS);
+    terminalReceipt = false;
     const poll = await callForText(ctx, pollUrl, { method: 'GET', headers }, deadline);
     if (poll.failure) {
       ctx.fail(`Could not read the run (${poll.failure}).`);
@@ -1060,7 +1064,7 @@ module.exports = {
   TERMINAL_STATUSES,
   EXIT_CHECKS_FAILED,
   EXIT_NO_ANSWER,
-  MAX_RATE_LIMIT_RETRIES,
+  MAX_REQUEST_RETRIES,
   DEFAULT_RETRY_AFTER_MS,
   RUNS_PAGE_PATH,
   RUN_QUERY_PARAM,
